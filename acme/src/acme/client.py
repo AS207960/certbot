@@ -25,6 +25,7 @@ from acme import crypto_util
 from acme import errors
 from acme import jws
 from acme import messages
+from acme import mtc
 
 logger = logging.getLogger(__name__)
 
@@ -267,8 +268,12 @@ class ClientV2:
                 # "valid": The server has issued the certificate and provisioned its
                 # URL to the "certificate" field of the order.  Download the
                 # certificate.
-                certificate_response = self._post_as_get(body.certificate)
-                orderr = orderr.update(body=body, fullchain_pem=certificate_response.text)
+                certificate_response, chain = self._fetch_certificate(body.certificate)
+                orderr = orderr.update(
+                    body=body, fullchain_pem=chain.fullchain_pem,
+                    certificate_properties_pem=chain.properties_pem,
+                    optional_alternate_urls=self._get_links(
+                        certificate_response, mtc.OPTIONAL_ALTERNATE_REL))
                 if fetch_alternative_chains:
                     alt_chains_urls = self._get_links(certificate_response, 'alternate')
                     alt_chains = [self._post_as_get(url).text for url in alt_chains_urls]
@@ -283,6 +288,47 @@ class ClientV2:
                 retry_after = min(retry_after, deadline)
                 sleep_seconds = (retry_after - datetime.datetime.now()).total_seconds()
         raise errors.TimeoutError()
+
+    def _fetch_certificate(self, url: str
+                           ) -> tuple[requests.Response, mtc.ChainWithProperties]:
+        """POST-as-GET a certificate URL, asking for certificate properties.
+
+        RFC 8555 servers that ignore ``Accept`` answer with
+        ``application/pem-certificate-chain``, whose body is then used exactly as
+        before. A server that rejects the ``Accept`` header gets one retry
+        asking only for the RFC 8555 default type.
+        """
+        try:
+            response = self._post_as_get(url, headers=self._certificate_headers(
+                mtc.CERTIFICATE_ACCEPT))
+        except (messages.Error, errors.ClientError) as error:
+            logger.debug('Fetching %s with certificate properties failed (%s); '
+                         'retrying as %s', url, error, mtc.PEM_CHAIN)
+            response = self._post_as_get(url, headers=self._certificate_headers(mtc.PEM_CHAIN))
+        return response, mtc.chain_from_response(
+            response.text, response.headers.get('Content-Type'))
+
+    @staticmethod
+    def _certificate_headers(accept: str) -> dict[str, str]:
+        return {
+            'Content-Type': ClientNetwork.JOSE_CONTENT_TYPE,
+            'Accept': accept,
+        }
+
+    def fetch_optional_alternate(self, url: str) -> mtc.OptionalAlternate:
+        """Fetch an ``acme-optional-alternate`` chain, such as an MTC landmark certificate.
+
+        Per draft-ietf-plants-merkle-tree-certs Section 9.1, the server answers
+        ``202 Accepted`` with ``Retry-After`` until the chain exists.
+
+        :param str url: URL from `messages.OrderResource.optional_alternate_urls`
+        :returns: the chain if ready, otherwise when to try again
+        :rtype: `acme.mtc.OptionalAlternate`
+        """
+        response, chain = self._fetch_certificate(url)
+        if response.status_code == http_client.ACCEPTED:
+            return mtc.OptionalAlternate(url=url, retry_after=self.retry_after(response, 3600))
+        return mtc.OptionalAlternate(url=url, chain=chain)
 
     def finalize_order(self, orderr: messages.OrderResource, deadline: datetime.datetime,
                        fetch_alternative_chains: bool = False) -> messages.OrderResource:
@@ -353,7 +399,12 @@ class ClientV2:
         except KeyError:
             return None, now + default_retry_after
 
-        ari_url = renewal_info_base_url + '/' + _renewal_info_path_component(cert)
+        try:
+            ari_url = renewal_info_base_url + '/' + _renewal_info_path_component(cert)
+        except x509.ExtensionNotFound:
+            # Certificates without an Authority Key Identifier (e.g. some Merkle
+            # Tree Certificates) have no ARI CertID.
+            return None, now + default_retry_after
         try:
             resp = self.net.get(ari_url, content_type='application/json')
         except Exception as e:  # pylint: disable=broad-except
@@ -523,10 +574,9 @@ class ClientV2:
 
         """
         resp = self._post(challb.uri, response)
-        try:
-            authzr_uri = resp.links['up']['url']
-        except KeyError:
-            raise errors.ClientError('"up" Link header missing')
+        authzr_uri = resp.links.get('up', {}).get('url')
+        if authzr_uri is None:
+            logger.debug('Challenge response for %s has no "up" Link header', challb.uri)
         challr = messages.ChallengeResource(
             authzr_uri=authzr_uri,
             body=messages.ChallengeBody.from_json(resp.json()))

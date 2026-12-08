@@ -317,7 +317,7 @@ def prepare_and_parse_args(plugins: plugins_disco.PluginsRegistry, args: list[st
         "security", "--rsa-key-size", type=int, metavar="N",
         default=flag_default("rsa_key_size"), help=config_help("rsa_key_size"))
     helpful.add(
-        "security", "--key-type", choices=['rsa', 'ecdsa'], type=str,
+        "security", "--key-type", choices=['rsa', 'ecdsa', 'mldsa'], type=str,
         default=flag_default("key_type"), help=config_help("key_type"))
     helpful.add(
         "security", "--elliptic-curve", type=str, choices=[
@@ -326,6 +326,13 @@ def prepare_and_parse_args(plugins: plugins_disco.PluginsRegistry, args: list[st
             'secp521r1',
         ], metavar="N",
         default=flag_default("elliptic_curve"), help=config_help("elliptic_curve"))
+    helpful.add(
+        "security", "--mldsa-parameter-set", type=str, choices=[
+            'ml-dsa-44',
+            'ml-dsa-65',
+            'ml-dsa-87',
+        ], metavar="N",
+        default=flag_default("mldsa_parameter_set"), help=config_help("mldsa_parameter_set"))
     helpful.add(
         "security", "--must-staple", action="store_true",
         dest="must_staple", default=flag_default("must_staple"),

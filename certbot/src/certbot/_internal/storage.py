@@ -11,13 +11,13 @@ from typing import cast
 from typing import Iterable
 from typing import Mapping
 from typing import Optional
-from typing import Union
 
 import configobj
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 import parsedatetime
 
@@ -393,6 +393,11 @@ def delete_files(config: configuration.NamespaceConfig, certname: str) -> None:
             logger.debug("Unable to delete %s", link)
         directory = os.path.dirname(link)
         directory_names.add(directory)
+
+    # Merkle Tree Certificate extras linked beside the four
+    for directory in directory_names:
+        from certbot._internal import mtc  # pylint: disable=import-outside-toplevel
+        mtc.remove_live_links(directory)
 
     # if all four were in the same directory, and the only thing left
     # is the README file (or nothing), delete that directory.
@@ -1092,24 +1097,25 @@ class RenewableCert(interfaces.RenewableCert):
         create_renewal_config_file(config_filename, archive, target, cli_config)
         return cls(config_filename, cli_config)
 
-    def _private_key(self) -> Union[RSAPrivateKey, EllipticCurvePrivateKey]:
+    def _private_key(self) -> PrivateKeyTypes:
         with open(self.configuration["privkey"], "rb") as priv_key_file:
-            key = load_pem_private_key(
+            return load_pem_private_key(
                 data=priv_key_file.read(),
                 password=None,
                 backend=default_backend()
             )
-            return cast(Union[RSAPrivateKey, EllipticCurvePrivateKey], key)
 
     @property
     def private_key_type(self) -> str:
         """
-        :returns: The type of algorithm for the private, RSA or ECDSA
+        :returns: The type of algorithm for the private, RSA, ECDSA or MLDSA
         :rtype: str
         """
         key = self._private_key()
         if isinstance(key, RSAPrivateKey):
             return "RSA"
+        if crypto_util.get_mldsa_parameter_set(key):
+            return "MLDSA"
         return "ECDSA"
 
     @property
@@ -1133,6 +1139,14 @@ class RenewableCert(interfaces.RenewableCert):
         if isinstance(key, EllipticCurvePrivateKey):
             return key.curve.name
         return None
+
+    @property
+    def mldsa_parameter_set(self) -> Optional[str]:
+        """
+        :returns: If the private key is an ML-DSA key, its parameter set (e.g. ml-dsa-65).
+        :rtype: str
+        """
+        return crypto_util.get_mldsa_parameter_set(self._private_key())
 
     def save_successor(self, prior_version: int, new_cert: bytes, new_privkey: bytes,
                        new_chain: bytes, cli_config: configuration.NamespaceConfig) -> int:

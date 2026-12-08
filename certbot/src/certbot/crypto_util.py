@@ -21,6 +21,7 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.dsa import DSAPublicKey
 from cryptography.hazmat.primitives.asymmetric.ec import ECDSA
@@ -53,12 +54,37 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+MLDSA_PARAMETER_SETS: dict[str, Union[
+    type[mldsa.MLDSA44PrivateKey],
+    type[mldsa.MLDSA65PrivateKey],
+    type[mldsa.MLDSA87PrivateKey]
+]] = {
+    'ml-dsa-44': mldsa.MLDSA44PrivateKey,
+    'ml-dsa-65': mldsa.MLDSA65PrivateKey,
+    'ml-dsa-87': mldsa.MLDSA87PrivateKey,
+}
+
+
+def get_mldsa_parameter_set(key: object) -> Optional[str]:
+    return next((name for name, cls in MLDSA_PARAMETER_SETS.items() if isinstance(key, cls)), None)
+
+MTC_PROOF_SIGNATURE_OIDS = frozenset({
+    x509.ObjectIdentifier('1.3.6.1.4.1.44363.47.0'),  # experimental id-alg-mtcProof
+    x509.ObjectIdentifier('1.3.6.1.5.5.7.6.67'),  # id-alg-mtcProof
+})
+
+
+def is_mtc_certificate(cert: x509.Certificate) -> bool:
+    """Is ``cert`` a Merkle Tree Certificate (signed with an MTC proof)?"""
+    return cert.signature_algorithm_oid in MTC_PROOF_SIGNATURE_OIDS
+
 
 # High level functions
 
 def generate_key(key_size: int, key_dir: Optional[str], key_type: str = "rsa",
                  elliptic_curve: str = "secp256r1", keyname: str = "key-certbot.pem",
-                 strict_permissions: bool = True) -> util.Key:
+                 strict_permissions: bool = True,
+                 mldsa_parameter_set: str = "ml-dsa-65") -> util.Key:
     """Initializes and saves a privkey.
 
     Inits key and saves it in PEM format on the filesystem.
@@ -68,11 +94,12 @@ def generate_key(key_size: int, key_dir: Optional[str], key_type: str = "rsa",
 
     :param int key_size: key size in bits if key size is rsa.
     :param str key_dir: Optional key save directory.
-    :param str key_type: Key Type [rsa, ecdsa]
+    :param str key_type: Key Type [rsa, ecdsa, mldsa]
     :param str elliptic_curve: Name of the elliptic curve if key type is ecdsa.
     :param str keyname: Filename of key
     :param bool strict_permissions: If true and key_dir exists, an exception is raised if
         the directory doesn't have 0700 permissions or isn't owned by the current user.
+    :param str mldsa_parameter_set: ML-DSA parameter set if key type is mldsa.
 
     :returns: Key
     :rtype: :class:`certbot.util.Key`
@@ -83,6 +110,7 @@ def generate_key(key_size: int, key_dir: Optional[str], key_type: str = "rsa",
     try:
         key_pem = make_key(
             bits=key_size, elliptic_curve=elliptic_curve or "secp256r1", key_type=key_type,
+            mldsa_parameter_set=mldsa_parameter_set,
         )
     except ValueError as err:
         logger.debug("", exc_info=True)
@@ -99,6 +127,8 @@ def generate_key(key_size: int, key_dir: Optional[str], key_type: str = "rsa",
             key_f.write(key_pem)
         if key_type == 'rsa':
             logger.debug("Generating RSA key (%d bits): %s", key_size, key_path)
+        elif key_type == 'mldsa':
+            logger.debug("Generating %s key: %s", mldsa_parameter_set.upper(), key_path)
         else:
             logger.debug("Generating ECDSA key (%d bits): %s", key_size, key_path)
 
@@ -244,20 +274,28 @@ def import_csr_file(
 
 
 def make_key(bits: int = 2048, key_type: str = "rsa",
-             elliptic_curve: Optional[str] = None) -> bytes:
-    """Generate PEM encoded RSA|EC key.
+             elliptic_curve: Optional[str] = None,
+             mldsa_parameter_set: Optional[str] = None) -> bytes:
+    """Generate PEM encoded RSA|EC|ML-DSA key.
 
     :param int bits: Number of bits if key_type=rsa. At least 2048 for RSA.
-    :param str key_type: The type of key to generate, but be rsa or ecdsa
+    :param str key_type: The type of key to generate: rsa, ecdsa or mldsa
     :param str elliptic_curve: The elliptic curve to use.
+    :param str mldsa_parameter_set: The ML-DSA parameter set to use (default ml-dsa-65).
 
     :returns: new RSA or ECDSA key in PEM form with specified number of bits
               or of type ec_curve when key_type ecdsa is used.
     :rtype: bytes
 
     """
-    key: Union[rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey]
-    if key_type == 'rsa':
+    key: Union[rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey, mldsa.MLDSA44PrivateKey,
+               mldsa.MLDSA65PrivateKey, mldsa.MLDSA87PrivateKey]
+    if key_type == 'mldsa':
+        parameter_set = (mldsa_parameter_set or 'ml-dsa-65').lower()
+        if parameter_set not in MLDSA_PARAMETER_SETS:
+            raise errors.Error(f"Unsupported ML-DSA parameter set: {mldsa_parameter_set}")
+        key = MLDSA_PARAMETER_SETS[parameter_set].generate()
+    elif key_type == 'rsa':
         if bits < 2048:
             raise errors.Error("Unsupported RSA key length: {}".format(bits))
 
@@ -282,7 +320,8 @@ def make_key(bits: int = 2048, key_type: str = "rsa",
         except UnsupportedAlgorithm as e:
             raise e from errors.Error(str(e))
     else:
-        raise errors.Error("Invalid key_type specified: {}.  Use [rsa|ecdsa]".format(key_type))
+        raise errors.Error("Invalid key_type specified: {}.  Use [rsa|ecdsa|mldsa]".format(
+            key_type))
     return key.private_bytes(
         encoding=Encoding.PEM,
         format=PrivateFormat.PKCS8,
@@ -336,10 +375,17 @@ def verify_renewable_cert_sig(renewable_cert: interfaces.RenewableCert) -> None:
     :raises errors.Error: If signature verification fails.
     """
     try:
-        with open(renewable_cert.chain_path, 'rb') as chain_file:
-            chain = x509.load_pem_x509_certificate(chain_file.read(), default_backend())
         with open(renewable_cert.cert_path, 'rb') as cert_file:
             cert = x509.load_pem_x509_certificate(cert_file.read(), default_backend())
+        if is_mtc_certificate(cert):
+            # An MTC is authenticated by its Merkle inclusion proof and
+            # cosignatures, which the relying party checks against trust
+            # anchors it already holds; there is no issuer key to verify with.
+            logger.debug("Skipping signature check of Merkle Tree Certificate %s",
+                         renewable_cert.cert_path)
+            return
+        with open(renewable_cert.chain_path, 'rb') as chain_file:
+            chain = x509.load_pem_x509_certificate(chain_file.read(), default_backend())
         pk = chain.public_key()
         assert cert.signature_hash_algorithm # always present for RSA and ECDSA
         verify_signed_payload(pk, cert.signature, cert.tbs_certificate_bytes,
@@ -591,6 +637,10 @@ def cert_and_chain_from_fullchain(fullchain_pem: str) -> tuple[str, str]:
     # TODO: This will silently skip over any "explanatory text" in between boundaries,
     # which is prohibited by RFC8555.
     certs = CERT_PEM_REGEX.findall(fullchain_pem.encode())
+    if len(certs) == 1 and is_mtc_certificate(x509.load_pem_x509_certificate(certs[0])):
+        # A Merkle Tree Certificate is issued directly under its trust anchor
+        # (the MTC CA), which is omitted from the chain, so there is no chain.
+        return x509.load_pem_x509_certificate(certs[0]).public_bytes(Encoding.PEM).decode(), ""
     if len(certs) < 2:
         raise errors.Error("failed to parse fullchain into cert and chain: " +
                            "less than 2 certificates in chain")

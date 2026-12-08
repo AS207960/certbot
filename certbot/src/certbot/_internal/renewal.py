@@ -49,7 +49,7 @@ ARI_RETRY_AFTER_CONFIG_ITEM = "ari_retry_after"
 STR_CONFIG_ITEMS = ["config_dir", "logs_dir", "work_dir", "user_agent",
                     "server", "account", "authenticator", "installer",
                     "deploy_hook", "pre_hook", "post_hook", "http01_address",
-                    "preferred_chain", "key_type", "elliptic_curve",
+                    "preferred_chain", "key_type", "elliptic_curve", "mldsa_parameter_set",
                     "preferred_profile", "required_profile"]
 INT_CONFIG_ITEMS = ["rsa_key_size", "http01_port"]
 BOOL_CONFIG_ITEMS = ["must_staple", "allow_subset_of_names", "reuse_key",
@@ -505,7 +505,8 @@ def _avoid_invalidating_lineage(config: configuration.NamespaceConfig,
 def _avoid_reuse_key_conflicts(config: configuration.NamespaceConfig,
                                lineage: storage.RenewableCert) -> None:
     """Don't allow combining --reuse-key with any flags that would conflict
-    with key reuse (--key-type, --rsa-key-size, --elliptic-curve), unless
+    with key reuse (--key-type, --rsa-key-size, --elliptic-curve,
+    --mldsa-parameter-set), unless
     --new-key is also set.
     """
     # If --no-reuse-key is set, no conflict
@@ -534,7 +535,10 @@ def _avoid_reuse_key_conflicts(config: configuration.NamespaceConfig,
          lambda: kt == "rsa" and config.rsa_key_size != lineage.rsa_key_size),
         ("--elliptic-curve",
          lambda: kt == "ecdsa" and lineage.elliptic_curve and \
-                 config.elliptic_curve.lower() != lineage.elliptic_curve.lower())
+                 config.elliptic_curve.lower() != lineage.elliptic_curve.lower()),
+        ("--mldsa-parameter-set",
+         lambda: kt == "mldsa" and lineage.mldsa_parameter_set and \
+                 config.mldsa_parameter_set.lower() != lineage.mldsa_parameter_set),
     ]
 
     for conflict in potential_conflicts:
@@ -571,6 +575,7 @@ def renew_cert(config: configuration.NamespaceConfig, sans: Optional[list[san.SA
         lineage.save_successor(prior_version, new_cert, new_key.pem, new_chain, config)
         lineage.update_all_links_to(lineage.latest_common_version())
         lineage.truncate()
+        le_client.save_mtc_extras(lineage)
 
     hooks.deploy_hook(config, sans, lineage.live_dir)
 
@@ -716,6 +721,7 @@ def handle_renewal_request(config: configuration.NamespaceConfig) -> None:
                     renew_successes.append(renewal_candidate.fullchain)
                     renewed_domains.extend(renewal_candidate.sans())
                 else:
+                    _fetch_pending_landmark(lineage_config, renewal_candidate)
                     expiry = crypto_util.notAfter(renewal_candidate.version(
                         "cert", renewal_candidate.latest_common_version()))
                     renew_skipped.append("%s expires on %s" % (renewal_candidate.fullchain,
@@ -748,6 +754,19 @@ def handle_renewal_request(config: configuration.NamespaceConfig) -> None:
     logger.debug("no renewal failures")
 
 
+def _fetch_pending_landmark(config: configuration.NamespaceConfig,
+                            lineage: storage.RenewableCert) -> None:
+    """Drop an expired MTC landmark; fetch one that wasn't ready at issuance."""
+    from certbot._internal import mtc  # pylint: disable=import-outside-toplevel
+    try:
+        mtc.update_landmark(config, lineage)
+    except Exception as e:  # pylint: disable=broad-except
+        # An optional alternate must never fail renewal (MTC draft, Section 9.1).
+        logger.warning("Could not fetch landmark-relative certificate for %s: %s",
+                       lineage.lineagename, e)
+        logger.debug("Traceback was:\n%s", traceback.format_exc())
+
+
 def _update_renewal_params_from_key(key_path: str, config: configuration.NamespaceConfig) -> None:
     with open(key_path, 'rb') as file_h:
         key = load_pem_private_key(file_h.read(), password=None, backend=default_backend())
@@ -757,5 +776,8 @@ def _update_renewal_params_from_key(key_path: str, config: configuration.Namespa
     elif isinstance(key, ec.EllipticCurvePrivateKey):
         config.key_type = 'ecdsa'
         config.elliptic_curve = key.curve.name
+    elif parameter_set := crypto_util.get_mldsa_parameter_set(key):
+        config.key_type = 'mldsa'
+        config.mldsa_parameter_set = parameter_set
     else:
         raise errors.Error(f'Key at {key_path} is of an unsupported type: {type(key)}.')

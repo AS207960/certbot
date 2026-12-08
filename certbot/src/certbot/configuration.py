@@ -237,8 +237,19 @@ class NamespaceConfig:
         self.namespace.elliptic_curve = ecurve
 
     @property
+    def mldsa_parameter_set(self) -> str:
+        """The FIPS 204 ML-DSA parameter set to use: ml-dsa-44, ml-dsa-65 or ml-dsa-87."""
+        return self.namespace.mldsa_parameter_set
+
+    @mldsa_parameter_set.setter
+    def mldsa_parameter_set(self, parameter_set: str) -> None:
+        """Set the mldsa_parameter_set property"""
+        self._mark_runtime_override('mldsa_parameter_set')
+        self.namespace.mldsa_parameter_set = parameter_set
+
+    @property
     def key_type(self) -> str:
-        """Type of generated private key.
+        """Type of generated private key: rsa, ecdsa or mldsa.
 
         Only *ONE* per invocation can be provided at this time.
         """

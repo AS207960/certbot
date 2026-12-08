@@ -6,6 +6,7 @@ from typing import Any
 from typing import Iterator
 from typing import Mapping
 from typing import MutableMapping
+from typing import Optional
 from typing import TypeVar
 
 from cryptography import x509
@@ -527,11 +528,11 @@ class ChallengeResource(Resource):
     """Challenge Resource.
 
     :ivar acme.messages.ChallengeBody body:
-    :ivar str authzr_uri: URI found in the 'up' ``Link`` header.
+    :ivar str authzr_uri: URI found in the 'up' ``Link`` header, if the server sent one.
 
     """
     body: ChallengeBody = jose.field('body', decoder=ChallengeBody.from_json)
-    authzr_uri: str = jose.field('authzr_uri')
+    authzr_uri: Optional[str] = jose.field('authzr_uri', omitempty=True)
 
     @property
     def uri(self) -> str:
@@ -664,6 +665,13 @@ class OrderResource(ResourceWithURI):
         chain URLs produced once the order was finalized, if present and requested during
         finalization.
     :vartype alternative_fullchains_pem: `list` of `str`
+    :ivar str certificate_properties_pem: The ``CERTIFICATE PROPERTIES`` PEM block
+        returned alongside the certificate, if the server used
+        ``application/pem-certificate-chain-with-properties``.
+    :ivar optional_alternate_urls: ``acme-optional-alternate`` links from the
+        certificate response (e.g. a Merkle Tree Certificate's landmark-relative
+        certificate), to fetch with `acme.client.ClientV2.fetch_optional_alternate`.
+    :vartype optional_alternate_urls: `list` of `str`
     """
     body: Order = jose.field('body', decoder=Order.from_json)
     csr_pem: bytes = jose.field('csr_pem', omitempty=True,
@@ -681,6 +689,10 @@ class OrderResource(ResourceWithURI):
     fullchain_pem: str = jose.field('fullchain_pem', omitempty=True)
     alternative_fullchains_pem: list[str] = jose.field('alternative_fullchains_pem',
                                                        omitempty=True)
+    certificate_properties_pem: Optional[str] = jose.field('certificate_properties_pem',
+                                                           omitempty=True)
+    optional_alternate_urls: list[str] = jose.field('optional_alternate_urls',
+                                                    omitempty=True)
 
     # Mypy does not understand the josepy magic happening here, and falsely claims
     # that authorizations is redefined. Let's ignore the type check here.

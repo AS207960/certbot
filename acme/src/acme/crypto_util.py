@@ -13,7 +13,7 @@ import sys
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import dsa, rsa, ec, ed25519, ed448, types
+from cryptography.hazmat.primitives.asymmetric import dsa, rsa, ec, ed25519, ed448, mldsa, types
 from cryptography.hazmat.primitives.serialization import Encoding
 from OpenSSL import crypto
 
@@ -82,7 +82,26 @@ CertificateIssuerPrivateKeyTypesTpl = (
     ec.EllipticCurvePrivateKey,
     ed25519.Ed25519PrivateKey,
     ed448.Ed448PrivateKey,
+    mldsa.MLDSA44PrivateKey,
+    mldsa.MLDSA65PrivateKey,
+    mldsa.MLDSA87PrivateKey,
 )
+
+# Key types whose signature algorithm has no separate hash parameter.
+_PREHASH_FREE_KEY_TYPES = (
+    ed25519.Ed25519PrivateKey,
+    ed448.Ed448PrivateKey,
+    mldsa.MLDSA44PrivateKey,
+    mldsa.MLDSA65PrivateKey,
+    mldsa.MLDSA87PrivateKey,
+)
+
+
+def _signing_hash(private_key: Any) -> Optional[hashes.SHA256]:
+    """Hash to pass to ``sign`` for ``private_key`` (None for EdDSA and ML-DSA)."""
+    if isinstance(private_key, _PREHASH_FREE_KEY_TYPES):
+        return None
+    return hashes.SHA256()
 
 
 def make_csr(
@@ -137,7 +156,7 @@ def make_csr(
             critical=False,
         )
 
-    csr = builder.sign(private_key, hashes.SHA256())
+    csr = builder.sign(private_key, _signing_hash(private_key))
     return csr.public_bytes(Encoding.PEM)
 
 
@@ -301,7 +320,7 @@ def make_self_signed_cert(private_key: types.CertificateIssuerPrivateKeyTypes,
 
     public_key = private_key.public_key()
     builder = builder.public_key(public_key)
-    return builder.sign(private_key, hashes.SHA256())
+    return builder.sign(private_key, _signing_hash(private_key))
 
 
 def dump_cryptography_chain(

@@ -296,6 +296,7 @@ class Client:
         if acme is None and self.account is not None:
             acme = create_acme_client(config, self.account.key, self.account.regr)
         self.acme = acme
+        self.last_order: Optional[messages.OrderResource] = None
 
         self.auth_handler: Optional[auth_handler.AuthHandler]
         if auth is not None:
@@ -342,6 +343,9 @@ class Client:
 
         orderr = self.acme.finalize_order(
             orderr, deadline, fetch_alternative_chains=self.config.preferred_chain is not None)
+        # Kept for Merkle Tree Certificate extras (properties, landmark URL), which
+        # are saved once the caller has stored the certificate in a lineage.
+        self.last_order = orderr
 
         fullchain = orderr.fullchain_pem
         if self.config.preferred_chain and orderr.alternative_fullchains_pem:
@@ -413,7 +417,7 @@ class Client:
                     bits=key_size,
                     elliptic_curve=elliptic_curve,
                     key_type=self.config.key_type,
-
+                    mldsa_parameter_set=self.config.mldsa_parameter_set,
                 ),
             )
             csr = util.CSR(file=None, form="pem",
@@ -427,6 +431,7 @@ class Client:
                 key_type=self.config.key_type,
                 elliptic_curve=elliptic_curve,
                 strict_permissions=self.config.strict_permissions,
+                mldsa_parameter_set=self.config.mldsa_parameter_set,
             )
             csr = crypto_util.generate_csr(
                 key, domains_str, None, self.config.must_staple, self.config.strict_permissions,
@@ -543,10 +548,19 @@ class Client:
         if self.config.dry_run:
             logger.debug("Dry run: Skipping creating new lineage for %s", new_name)
             return None
-        return storage.RenewableCert.new_lineage(
+        lineage = storage.RenewableCert.new_lineage(
             new_name, cert,
             key.pem, chain,
             self.config)
+        self.save_mtc_extras(lineage)
+        return lineage
+
+    def save_mtc_extras(self, lineage: storage.RenewableCert) -> None:
+        """Save Merkle Tree Certificate extras of the last order into ``lineage``."""
+        if self.last_order is None or self.acme is None:
+            return
+        from certbot._internal import mtc  # pylint: disable=import-outside-toplevel
+        mtc.record_issuance(self.acme, lineage, self.last_order)
 
     def _successful_sans_from_error(self, error: messages.Error, sans: list[san.SAN],
                                     ) -> list[san.SAN]:

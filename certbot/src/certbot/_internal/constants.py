@@ -62,6 +62,7 @@ CLI_DEFAULTS: dict[str, Any] = dict(  # pylint: disable=use-dict-literal
     break_my_certs=False,
     rsa_key_size=2048,
     elliptic_curve="secp256r1",
+    mldsa_parameter_set="ml-dsa-65",
     key_type="ecdsa",
     must_staple=False,
     redirect=None, # default described manually in text in help output
